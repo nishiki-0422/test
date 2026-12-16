@@ -31,6 +31,8 @@
   }
 
   async function api(path, options = {}) {
+    // デモ版（demo/index.html）ではサーバーの代わりにブラウザ内の疑似 API を使う
+    if (window.PORTAL_DEMO_API) return window.PORTAL_DEMO_API(path, options);
     const res = await fetch(path, {
       credentials: 'same-origin',
       headers: options.body ? { 'Content-Type': 'application/json' } : {},
