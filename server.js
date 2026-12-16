@@ -7,6 +7,7 @@
  * 環境変数:
  *   PORT            待ち受けポート（既定: 3000）
  *   ADMIN_PASSWORD  管理者パスワード（未設定時は起動時に警告し "admin" を使用）
+ *   STAFF_PASSWORD  職員共通パスワード（設定するとお知らせの閲覧にログインが必要になる）
  *   DATA_FILE       お知らせ保存先 JSON（既定: data/announcements.json）
  *   CONFIG_FILE     設定ファイル（既定: config.json。無ければ config.example.json）
  *   LOAD_SAMPLE     "1" のとき、データが空の初回起動時にダミーデータを読み込む（動作確認用）
@@ -21,12 +22,15 @@ const crypto = require('crypto');
 
 const PORT = Number(process.env.PORT) || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin';
+const STAFF_PASSWORD = process.env.STAFF_PASSWORD || '';
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'announcements.json');
 const SAMPLE_FILE = path.join(__dirname, 'data', 'sample.json');
 const CONFIG_FILE = process.env.CONFIG_FILE || path.join(__dirname, 'config.json');
 const CONFIG_EXAMPLE_FILE = path.join(__dirname, 'config.example.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8時間
+const SESSION_TTL_MS = { admin: 8 * 60 * 60 * 1000, staff: 12 * 60 * 60 * 1000 }; // 管理者8時間・職員12時間
+const LOGIN_MAX_FAILURES = 10; // 同じ端末からの連続失敗の上限
+const LOGIN_LOCK_MS = 15 * 60 * 1000; // 上限に達したら15分間ログインを受け付けない
 const MAX_BODY_BYTES = 200 * 1024;
 
 const PRIORITIES = ['通常', '重要', '緊急'];
@@ -55,6 +59,9 @@ const CATEGORIES = CONFIG.categories;
 if (!process.env.ADMIN_PASSWORD) {
   console.warn('[警告] ADMIN_PASSWORD が未設定のため、初期パスワード "admin" を使用しています。本番運用前に必ず設定してください。');
 }
+if (!STAFF_PASSWORD) {
+  console.warn('[案内] STAFF_PASSWORD が未設定のため、お知らせはログインなしで閲覧できます。');
+}
 
 // ---------- データ保存 ----------
 
@@ -81,12 +88,16 @@ let announcements = loadAnnouncements();
 
 // ---------- セッション ----------
 
-const sessions = new Map(); // token -> expiresAt
+const sessions = new Map(); // token -> { role: 'admin' | 'staff', expiresAt }
 
-function createSession() {
+function createSession(role) {
   const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, Date.now() + SESSION_TTL_MS);
+  sessions.set(token, { role, expiresAt: Date.now() + SESSION_TTL_MS[role] });
   return token;
+}
+
+function sessionCookie(token, role) {
+  return `portal_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS[role] / 1000}`;
 }
 
 function parseCookies(req) {
@@ -98,15 +109,57 @@ function parseCookies(req) {
   return out;
 }
 
-function isAdmin(req) {
+/** ログイン中の役割を返す（'admin' / 'staff' / null） */
+function getRole(req) {
   const token = parseCookies(req).portal_session;
-  if (!token) return false;
-  const exp = sessions.get(token);
-  if (!exp || exp < Date.now()) {
+  if (!token) return null;
+  const s = sessions.get(token);
+  if (!s || s.expiresAt < Date.now()) {
     sessions.delete(token);
-    return false;
+    return null;
   }
-  return true;
+  return s.role;
+}
+
+// ---------- ログイン試行の制限（パスワードの総当たり対策） ----------
+
+const loginFailures = new Map(); // ip -> { count, lockedUntil }
+
+function clientIp(req) {
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function isLocked(req) {
+  const f = loginFailures.get(clientIp(req));
+  return Boolean(f && f.lockedUntil > Date.now());
+}
+
+function recordFailure(req) {
+  const ip = clientIp(req);
+  const f = loginFailures.get(ip) || { count: 0, lockedUntil: 0 };
+  f.count += 1;
+  if (f.count >= LOGIN_MAX_FAILURES) {
+    f.count = 0;
+    f.lockedUntil = Date.now() + LOGIN_LOCK_MS;
+  }
+  loginFailures.set(ip, f);
+}
+
+/** パスワードを照合してセッションを発行する（管理者・職員共通の処理） */
+async function handleLogin(req, res, role, expected) {
+  if (isLocked(req)) {
+    return sendJson(res, 429, { error: 'ログインの失敗が続いたため、しばらく時間をおいてから再度お試しください。' });
+  }
+  const body = await readJsonBody(req);
+  if (!expected || !safeEqual(body.password || '', expected)) {
+    recordFailure(req);
+    return sendJson(res, 401, { error: 'パスワードが違います。' });
+  }
+  loginFailures.delete(clientIp(req));
+  const old = parseCookies(req).portal_session;
+  if (old) sessions.delete(old);
+  const token = createSession(role);
+  return sendJson(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(token, role) });
 }
 
 function safeEqual(a, b) {
@@ -212,27 +265,38 @@ function serveStatic(req, res, pathname) {
 // ---------- API ----------
 
 async function handleApi(req, res, pathname, query) {
-  const admin = isAdmin(req);
+  const role = getRole(req);
+  const admin = role === 'admin';
+  const canView = admin || role === 'staff' || !STAFF_PASSWORD; // 職員パスワード未設定なら誰でも閲覧可
   const m = pathname.match(/^\/api\/announcements\/([\w-]+)$/);
 
   if (pathname === '/api/meta' && req.method === 'GET') {
-    return sendJson(res, 200, { ...CONFIG, priorities: PRIORITIES, isAdmin: admin });
+    return sendJson(res, 200, {
+      ...CONFIG,
+      priorities: PRIORITIES,
+      isAdmin: admin,
+      loggedIn: Boolean(role),
+      staffLoginRequired: Boolean(STAFF_PASSWORD),
+      canView,
+    });
   }
 
   if (pathname === '/api/login' && req.method === 'POST') {
-    const body = await readJsonBody(req);
-    if (!safeEqual(body.password || '', ADMIN_PASSWORD)) {
-      return sendJson(res, 401, { error: 'パスワードが違います。' });
-    }
-    const token = createSession();
-    return sendJson(res, 200, { ok: true }, {
-      'Set-Cookie': `portal_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`,
-    });
+    return handleLogin(req, res, 'admin', ADMIN_PASSWORD);
+  }
+
+  if (pathname === '/api/staff-login' && req.method === 'POST') {
+    return handleLogin(req, res, 'staff', STAFF_PASSWORD);
   }
 
   if (pathname === '/api/logout' && req.method === 'POST') {
     sessions.delete(parseCookies(req).portal_session);
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': 'portal_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+  }
+
+  // 職員ログインが必要な設定で未ログインなら、お知らせは返さない
+  if (!canView) {
+    return sendJson(res, 401, { error: 'ログインしてください。', reason: 'staff_login_required' });
   }
 
   if (pathname === '/api/announcements' && req.method === 'GET') {

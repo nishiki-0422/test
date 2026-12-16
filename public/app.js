@@ -219,29 +219,43 @@
 
   // ---------- 管理画面 ----------
 
-  function viewLogin() {
-    const err = h('div', { class: 'error' });
+  /** ログイン画面。kind = 'staff'（職員共通パスワード）または 'admin'（管理者） */
+  function viewLogin(kind = 'admin') {
+    const staff = kind === 'staff';
+    setActiveNav(staff ? '' : '#/admin');
+    const err = h('div', { class: 'error', role: 'alert' });
     const pw = h('input', { type: 'password', id: 'pw', autocomplete: 'current-password', required: true });
     const form = h('form', { class: 'card form login', onsubmit: async (e) => {
       e.preventDefault();
       err.textContent = '';
       try {
-        await api('/api/login', { method: 'POST', body: { password: pw.value } });
-        state.meta.isAdmin = true;
+        await api(staff ? '/api/staff-login' : '/api/login', { method: 'POST', body: { password: pw.value } });
+        await loadMeta();
         route();
       } catch (ex) { err.textContent = ex.message; pw.select(); }
     } },
-      h('h1', { class: 'page-title' }, '管理者ログイン'),
-      h('div', { class: 'form-row' }, h('label', { for: 'pw' }, 'パスワード'), pw),
+      h('h1', { class: 'page-title' }, staff ? '職員ログイン' : '管理者ログイン'),
+      staff && h('p', { class: 'muted m0 note' }, 'お知らせを見るには、職員共通のパスワードを入力してください。パスワードが分からない場合は所属長にお問い合わせください。'),
+      h('div', { class: 'form-row' }, h('label', { for: 'pw' }, staff ? '職員共通パスワード' : '管理者パスワード'), pw),
       err,
-      h('button', { class: 'btn btn-primary', type: 'submit' }, 'ログイン'));
+      h('button', { class: 'btn btn-primary', type: 'submit' }, 'ログイン'),
+      staff
+        ? h('a', { href: '#/admin', class: 'note' }, 'お知らせを投稿する管理者の方はこちら')
+        : state.meta.staffLoginRequired && !state.meta.canView && h('a', { href: '#/', class: 'note' }, '職員ログインに戻る'));
     render(form);
     pw.focus();
   }
 
+  async function logout() {
+    await api('/api/logout', { method: 'POST' });
+    await loadMeta();
+    if (location.hash === '#/' || location.hash === '') route();
+    else location.hash = '#/';
+  }
+
   async function viewAdmin() {
     setActiveNav('#/admin');
-    if (!state.meta.isAdmin) return viewLogin();
+    if (!state.meta.isAdmin) return viewLogin('admin');
     const list = sortList(await api('/api/announcements?all=1'), 'new');
 
     const rows = list.map((a) => h('tr', { class: isExpired(a) ? 'expired' : '' },
@@ -261,11 +275,7 @@
         h('h1', { class: 'page-title m0' }, 'お知らせ管理'),
         h('div', { class: 'form-actions' },
           h('a', { class: 'btn btn-primary', href: '#/new' }, '＋ 新規作成'),
-          h('button', { class: 'btn', type: 'button', onclick: async () => {
-            await api('/api/logout', { method: 'POST' });
-            state.meta.isAdmin = false;
-            location.hash = '#/';
-          } }, 'ログアウト'))),
+          h('button', { class: 'btn', type: 'button', onclick: logout }, 'ログアウト'))),
       h('div', { class: 'card table-wrap' },
         h('table', {},
           h('thead', {}, h('tr', {}, h('th', {}, '掲載日'), h('th', {}, 'タイトル'), h('th', {}, '発信部署'), h('th', {}, '掲載期限'), h('th', {}, ''))),
@@ -275,7 +285,7 @@
 
   async function viewEdit(id) {
     setActiveNav('#/admin');
-    if (!state.meta.isAdmin) return viewLogin();
+    if (!state.meta.isAdmin) return viewLogin('admin');
     const a = id ? await api(`/api/announcements/${encodeURIComponent(id)}`) : {
       title: '', body: '', category: state.meta.categories[0], priority: '通常', department: '', pinned: false, expiresAt: '',
     };
@@ -324,22 +334,34 @@
     const hash = location.hash || '#/';
     let m;
     try {
+      // 職員ログインが必要な設定で未ログインなら、管理者ログイン以外は職員ログイン画面へ
+      if (!state.meta.canView && hash !== '#/admin') return viewLogin('staff');
       if ((m = hash.match(/^#\/post\/(.+)$/))) await viewPost(m[1]);
       else if ((m = hash.match(/^#\/edit\/(.+)$/))) await viewEdit(m[1]);
       else if (hash === '#/new') await viewEdit(null);
       else if (hash === '#/admin') await viewAdmin();
       else await viewList();
     } catch (err) {
-      if (err.status === 401) { state.meta.isAdmin = false; viewLogin(); } else showError(err);
+      if (err.status === 401) {
+        // セッション切れなど：最新のログイン状態を取り直して適切なログイン画面を出す
+        await loadMeta().catch(() => {});
+        viewLogin(state.meta.canView ? 'admin' : 'staff');
+      } else showError(err);
     }
   }
 
-  window.addEventListener('hashchange', route);
-  api('/api/meta').then((meta) => {
+  /** サイト設定とログイン状態を取得してヘッダー等に反映する */
+  async function loadMeta() {
+    const meta = await api('/api/meta');
     state.meta = meta;
     document.title = meta.siteName;
     document.getElementById('site-name').textContent = meta.siteName;
     document.getElementById('site-footer').textContent = meta.footerText;
-    route();
-  }).catch(showError);
+    document.getElementById('nav-logout').classList.toggle('hidden', !meta.loggedIn);
+    document.getElementById('nav-list').classList.toggle('hidden', !meta.canView);
+  }
+
+  document.getElementById('nav-logout').addEventListener('click', logout);
+  window.addEventListener('hashchange', route);
+  loadMeta().then(route).catch(showError);
 })();

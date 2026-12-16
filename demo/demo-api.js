@@ -8,6 +8,7 @@
   const DATA_KEY = 'portal_demo_announcements';
   const LOGIN_KEY = 'portal_demo_login';
   const DEMO_PASSWORD = 'demo';
+  const DEMO_STAFF_PASSWORD = 'staff';
   const PRIORITIES = ['通常', '重要', '緊急'];
   const config = window.PORTAL_DEMO_CONFIG;
 
@@ -21,7 +22,9 @@
 
   const today = () => new Date().toISOString().slice(0, 10);
   const isActive = (a) => !a.expiresAt || a.expiresAt >= today();
-  const isAdmin = () => sessionStorage.getItem(LOGIN_KEY) === '1';
+  const role = () => sessionStorage.getItem(LOGIN_KEY); // 'admin' | 'staff' | null
+  const isAdmin = () => role() === 'admin';
+  const canView = () => Boolean(role());
   const fail = (status, msg) => { throw Object.assign(new Error(msg), { status }); };
 
   function validate(b) {
@@ -45,13 +48,21 @@
     const m = path.match(/^\/api\/announcements\/(.+)$/);
     let list = load();
 
-    if (path === '/api/meta') return { ...config, priorities: PRIORITIES, isAdmin: isAdmin() };
+    if (path === '/api/meta') {
+      return { ...config, priorities: PRIORITIES, isAdmin: isAdmin(), loggedIn: canView(), staffLoginRequired: true, canView: canView() };
+    }
     if (path === '/api/login') {
-      if ((options.body || {}).password !== DEMO_PASSWORD) fail(401, 'パスワードが違います。（デモ版のパスワードは demo です）');
-      sessionStorage.setItem(LOGIN_KEY, '1');
+      if ((options.body || {}).password !== DEMO_PASSWORD) fail(401, 'パスワードが違います。（デモ版の管理者パスワードは demo です）');
+      sessionStorage.setItem(LOGIN_KEY, 'admin');
+      return { ok: true };
+    }
+    if (path === '/api/staff-login') {
+      if ((options.body || {}).password !== DEMO_STAFF_PASSWORD) fail(401, 'パスワードが違います。（デモ版の職員パスワードは staff です）');
+      sessionStorage.setItem(LOGIN_KEY, 'staff');
       return { ok: true };
     }
     if (path === '/api/logout') { sessionStorage.removeItem(LOGIN_KEY); return { ok: true }; }
+    if (!canView()) fail(401, 'ログインしてください。');
 
     if (method === 'GET' && path === '/api/announcements') {
       const all = isAdmin() && qs === 'all=1';
@@ -89,7 +100,7 @@
   window.addEventListener('DOMContentLoaded', () => {
     const bar = document.createElement('div');
     bar.className = 'demo-bar';
-    bar.append('デモ版：データはこのブラウザ内だけに保存されます（管理画面のパスワード：demo）　');
+    bar.append('デモ版：データはこのブラウザ内だけに保存されます（職員パスワード：staff ／ 管理者パスワード：demo）　');
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'link-btn';

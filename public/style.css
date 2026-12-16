@@ -42,7 +42,11 @@ a { color: var(--primary); }
 }
 .header-nav { display: flex; gap: 4px; }
 .header-nav a { color: #fff; text-decoration: none; padding: 6px 12px; border-radius: 6px; font-size: .95rem; }
-.header-nav a:hover, .header-nav a.active { background: rgba(255, 255, 255, .18); }
+.header-nav button {
+  color: #fff; background: none; border: 1px solid rgba(255, 255, 255, .5); padding: 5px 12px; border-radius: 6px;
+  font-size: .9rem; cursor: pointer; font-family: inherit; margin-left: 4px;
+}
+.header-nav a:hover, .header-nav a.active, .header-nav button:hover { background: rgba(255, 255, 255, .18); }
 
 main { flex: 1; padding-top: 24px; padding-bottom: 40px; }
 
