@@ -333,5 +333,11 @@
   }
 
   window.addEventListener('hashchange', route);
-  api('/api/meta').then((meta) => { state.meta = meta; route(); }).catch(showError);
+  api('/api/meta').then((meta) => {
+    state.meta = meta;
+    document.title = meta.siteName;
+    document.getElementById('site-name').textContent = meta.siteName;
+    document.getElementById('site-footer').textContent = meta.footerText;
+    route();
+  }).catch(showError);
 })();

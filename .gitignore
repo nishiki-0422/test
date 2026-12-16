@@ -1,3 +1,10 @@
 node_modules/
-data/announcements.json
 .env
+
+# ---- 院内の実データ・設定（リポジトリに含めない） ----
+config.json
+data/*
+!data/sample.json
+!data/.gitkeep
+backup/
+*.bak

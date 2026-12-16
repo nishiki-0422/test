@@ -8,6 +8,10 @@
  *   PORT            待ち受けポート（既定: 3000）
  *   ADMIN_PASSWORD  管理者パスワード（未設定時は起動時に警告し "admin" を使用）
  *   DATA_FILE       お知らせ保存先 JSON（既定: data/announcements.json）
+ *   CONFIG_FILE     設定ファイル（既定: config.json。無ければ config.example.json）
+ *   LOAD_SAMPLE     "1" のとき、データが空の初回起動時にダミーデータを読み込む（動作確認用）
+ *
+ * 院内の実データ（お知らせ・設定）は Git 管理外のファイルにのみ保存されます。
  */
 
 const http = require('http');
@@ -18,13 +22,35 @@ const crypto = require('crypto');
 const PORT = Number(process.env.PORT) || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin';
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'announcements.json');
-const SEED_FILE = path.join(__dirname, 'data', 'seed.json');
+const SAMPLE_FILE = path.join(__dirname, 'data', 'sample.json');
+const CONFIG_FILE = process.env.CONFIG_FILE || path.join(__dirname, 'config.json');
+const CONFIG_EXAMPLE_FILE = path.join(__dirname, 'config.example.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8時間
 const MAX_BODY_BYTES = 200 * 1024;
 
-const CATEGORIES = ['全体', '医療安全', '感染対策', '人事・総務', '研修・勉強会', 'システム', '福利厚生', 'その他'];
 const PRIORITIES = ['通常', '重要', '緊急'];
+
+// ---------- 設定 ----------
+
+function loadConfig() {
+  const file = fs.existsSync(CONFIG_FILE) ? CONFIG_FILE : CONFIG_EXAMPLE_FILE;
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (file === CONFIG_EXAMPLE_FILE) {
+    console.warn('[案内] config.json が無いため config.example.json の内容で起動しています。config.json を作成して院内向けに設定してください。');
+  }
+  if (!Array.isArray(cfg.categories) || cfg.categories.length === 0) {
+    throw new Error(`${path.basename(file)} の categories が空です。`);
+  }
+  return {
+    siteName: String(cfg.siteName || '職員ポータル'),
+    footerText: String(cfg.footerText || ''),
+    categories: cfg.categories.map(String),
+  };
+}
+
+const CONFIG = loadConfig();
+const CATEGORIES = CONFIG.categories;
 
 if (!process.env.ADMIN_PASSWORD) {
   console.warn('[警告] ADMIN_PASSWORD が未設定のため、初期パスワード "admin" を使用しています。本番運用前に必ず設定してください。');
@@ -37,9 +63,10 @@ function loadAnnouncements() {
     return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
-    const seed = fs.existsSync(SEED_FILE) ? JSON.parse(fs.readFileSync(SEED_FILE, 'utf8')) : [];
-    saveAnnouncements(seed);
-    return seed;
+    // 既定では空の状態から開始。LOAD_SAMPLE=1 のときだけダミーデータを入れる
+    const initial = process.env.LOAD_SAMPLE === '1' ? JSON.parse(fs.readFileSync(SAMPLE_FILE, 'utf8')) : [];
+    saveAnnouncements(initial);
+    return initial;
   }
 }
 
@@ -189,7 +216,7 @@ async function handleApi(req, res, pathname, query) {
   const m = pathname.match(/^\/api\/announcements\/([\w-]+)$/);
 
   if (pathname === '/api/meta' && req.method === 'GET') {
-    return sendJson(res, 200, { categories: CATEGORIES, priorities: PRIORITIES, isAdmin: admin });
+    return sendJson(res, 200, { ...CONFIG, priorities: PRIORITIES, isAdmin: admin });
   }
 
   if (pathname === '/api/login' && req.method === 'POST') {
@@ -280,5 +307,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`職員ポータルを起動しました: http://localhost:${PORT}`);
+  console.log(`データ保存先: ${DATA_FILE}`);
+  console.log(`${CONFIG.siteName}を起動しました: http://localhost:${PORT}`);
 });
